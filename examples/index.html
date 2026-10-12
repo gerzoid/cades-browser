@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cades-browser — пример</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 16px; }
+  select, button, input { font: inherit; padding: .4rem .6rem; margin: .25rem 0; }
+  pre { background: #f4f4f4; padding: 12px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>Подпись в браузере</h1>
+<p>Запускать через <code>npm run build</code> и любой статический сервер из корня пакета
+  (например, <code>npx serve .</code>), страница — по https или на localhost.</p>
+
+<div><select id="certs" style="min-width: 100%"></select></div>
+<div><input type="file" id="file"></div>
+<div>
+  <button id="refresh">Обновить сертификаты</button>
+  <button id="sign">Подписать файл</button>
+  <button id="diag">Диагностика</button>
+</div>
+<pre id="out">Ищу плагин…</pre>
+
+<script type="module">
+  import { CadesClient, describeCertificate, formatDiagnosticReport } from '../dist/index.js';
+
+  const client = new CadesClient();
+  const $ = (id) => document.getElementById(id);
+  const out = (text) => { $('out').textContent = text; };
+
+  async function refresh() {
+    const probe = await client.probe();
+    if (!probe.available) { out('Плагин недоступен:\n' + probe.error); return; }
+
+    const list = await client.listCertificates();
+    $('certs').replaceChildren(...list.map(c => new Option(describeCertificate(c), c.thumbprint)));
+    out(`Плагин ${probe.version ?? ''}. Сертификатов: ${list.length}`);
+  }
+
+  $('refresh').onclick = refresh;
+
+  $('sign').onclick = async () => {
+    const file = $('file').files[0];
+    if (!file) { out('Выберите файл'); return; }
+    try {
+      const r = await client.sign({ thumbprint: $('certs').value, data: file });
+      out('Подпись (base64):\n' + r.base64);
+    } catch (e) {
+      out(`${e.code ?? 'ERROR'}: ${e.message}`);
+    }
+  };
+
+  $('diag').onclick = async () => {
+    out('Проверяю… КриптоПро может запросить PIN.');
+    out(formatDiagnosticReport(await client.diagnose($('certs').value || undefined)));
+  };
+
+  refresh();
+</script>
+</body>
+</html>

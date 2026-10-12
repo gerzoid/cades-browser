@@ -1,0 +1,30 @@
+{
+  "name": "cades-browser",
+  "version": "1.0.0",
+  "description": "Электронная подпись CAdES-BES в браузере через КриптоПро ЭЦП Browser plug-in: сертификаты, подпись, соподпись, проверка, диагностика рабочего места.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./cadesplugin_api.js": "./vendor/cadesplugin_api.js"
+  },
+  "files": ["dist", "vendor", "README.md"],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": ["cades", "cryptopro", "электронная подпись", "эцп", "gost", "pkcs7", "browser"],
+  "license": "MIT",
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
