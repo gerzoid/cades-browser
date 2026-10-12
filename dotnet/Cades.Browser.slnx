@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Cades.Browser.Blazor/Cades.Browser.Blazor.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Cades.Browser.Blazor.Tests/Cades.Browser.Blazor.Tests.csproj" />
+  </Folder>
+</Solution>
