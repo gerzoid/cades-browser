@@ -1,53 +1,60 @@
 # Cades.Browser.Blazor
 
-Электронная подпись CAdES-BES в Blazor через **КриптоПро ЭЦП Browser plug-in**.
-Типизированная обёртка над JS-библиотекой [cades-browser](../../../README.md): JS-файлы и шим
-КриптоПро поставляются внутри пакета как static web assets, копировать ничего не нужно.
+Электронная подпись CAdES-BES в Blazor через КриптоПро ЭЦП Browser plug-in. Обёртка над [cades-browser](https://github.com/gerzoid/cades-browser), работает в WebAssembly и Server. Все нужные скрипты лежат внутри пакета.
 
-Ключ пользователя не покидает его компьютер: приложение получает только готовую подпись.
+Закрытый ключ остаётся на компьютере пользователя, приложение получает готовую подпись.
 
 ## Подключение
 
+Соберите пакет командой `dotnet pack -c Release` или добавьте ссылку на проект, затем зарегистрируйте сервис:
+
 ```csharp
-// Program.cs (Blazor WebAssembly или Blazor Server)
 builder.Services.AddCadesBrowser();
 ```
+
+## Подпись
 
 ```razor
 @inject ICadesSigner Cades
 
 @code {
-    private async Task SignAsync()
+    private async Task SignAsync(int id)
     {
-        var probe = await Cades.ProbeAsync();                 // не бросает
-        if (!probe.Available) { /* probe.Error */ return; }
+        var probe = await Cades.ProbeAsync();
+        if (!probe.Available) { /* показать probe.Error */ return; }
 
-        var certs = await Cades.ListCertificatesAsync();      // certs[0].Describe() для списка
-        var signature = await Cades.SignFromUrlAsync(certs[0].Thumbprint, $"/api/files/{id}/inline");
+        var certs = await Cades.ListCertificatesAsync();   // certs[0].Describe() для списка
+        var signature = await Cades.SignFromUrlAsync(certs[0].Thumbprint, $"/api/files/{id}");
 
-        await Upload(signature.Bytes);                        // .sig, отсоединённая CAdES-BES
+        await Save(signature.Bytes);
     }
 }
 ```
 
-## API
+`SignFromUrlAsync` удобен для больших файлов: браузер скачивает файл сам, через .NET он не проходит.
 
-| Метод | Назначение |
+## Проверка
+
+```csharp
+var result = await Cades.VerifyAsync(data, signature);
+
+foreach (var s in result.Signers)
+{
+    Console.WriteLine($"{s.SubjectDetails.FullName}, ИНН {s.SubjectDetails.Inn}, {s.SigningTime}");
+}
+```
+
+## Методы
+
+| Метод | Что делает |
 |---|---|
-| `ProbeAsync()` | доступность плагина и версия, не бросает исключений |
-| `ListCertificatesAsync(options?)` | сертификаты личного хранилища |
-| `SignAsync(thumbprint, byte[], options?)` / `SignFromUrlAsync(thumbprint, url, options?)` | подпись; по ссылке файл забирает браузер, через .NET он не проходит |
-| `CoSignAsync(...)` / `CoSignFromUrlAsync(...)` | соподпись: добавляет подписанта в существующий контейнер |
-| `VerifyAsync(data, signature)` | проверка подписи плагином: `Valid` / `Error` |
-| `DiagnoseAsync(thumbprint?)` | отчёт по шагам, `report.ToText()` — для обращения в поддержку |
+| `ProbeAsync` | проверяет, доступен ли плагин, исключений не бросает |
+| `ListCertificatesAsync` | список сертификатов, с `IncludeContainers: true` ищет и на токенах |
+| `SignAsync`, `SignFromUrlAsync` | подпись |
+| `CoSignAsync`, `CoSignFromUrlAsync` | добавляет подпись к существующей |
+| `VerifyAsync` | проверка, в `Signers` список подписантов |
+| `DiagnoseAsync` | проверка рабочего места, `report.ToText()` для поддержки |
+| `cert.SubjectDetails` | ФИО, должность, ИНН, ОГРН, СНИЛС |
+| `cert.CheckExpiry(warnDays)` | предупреждение об окончании срока |
 
-Ошибки — `CadesException` с `Code` (`CadesErrorCode`), `PluginHResult` и расшифрованным сообщением
-(например, `0x8007065B` → «истёк срок действия лицензии КриптоПро CSP»).
-
-Требования на рабочем месте: КриптоПро CSP, КриптоПро ЭЦП Browser plug-in, расширение браузера
-«CryptoPro Extension for CAdES Browser Plug-in», страница по https (или localhost).
-
-## Сборка пакета
-
-`scripts/sync-dotnet-assets.ps1` в корне репозитория пересобирает JS и обновляет `wwwroot/`,
-затем `dotnet pack -c Release`.
+Ошибки приходят как `CadesException`: код в `Code`, код КриптоПро в `PluginHResult`, понятный текст в `Message`.

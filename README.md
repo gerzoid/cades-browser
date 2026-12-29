@@ -1,132 +1,149 @@
 # cades-browser
 
-Электронная подпись CAdES-BES в браузере через **КриптоПро ЭЦП Browser plug-in**.
-Библиотека вынесена из проекта Delovik, где работает в боевом режиме: подпись файла,
-соподпись, список сертификатов, диагностика рабочего места.
+Электронная подпись файлов в браузере через КриптоПро ЭЦП Browser plug-in.
 
-Ключ пользователя не покидает его компьютер — страница получает только готовую подпись.
-Без зависимостей, ESM, типы TypeScript в комплекте. Библиотека «безголовая»: UI вы делаете сами.
+Библиотека берёт на себя возню с плагином: находит сертификаты, подписывает, добавляет вторую подпись, проверяет и объясняет, почему у пользователя ничего не работает. Закрытый ключ остаётся на его компьютере, страница получает готовую подпись CAdES-BES. Интерфейса внутри нет, кнопки и списки вы рисуете сами.
 
-## Требования на рабочем месте
+В репозитории два пакета:
 
-- КриптоПро CSP и **КриптоПро ЭЦП Browser plug-in**;
-- расширение браузера «CryptoPro Extension for CAdES Browser Plug-in»;
-- страница по **https** (по http плагин работает только на localhost);
-- сайт в списке доверенных узлов плагина, если список включён администратором.
+- `cades-browser` для JavaScript и TypeScript, без зависимостей
+- `Cades.Browser.Blazor` для Blazor WebAssembly и Server на .NET 10
+
+## Что нужно пользователю
+
+- КриптоПро CSP и КриптоПро ЭЦП Browser plug-in
+- расширение КриптоПро в браузере. Для Chrome это «Extension for CAdES Browser Plug-in», в Яндекс.Браузере и Chromium-Gost работает и старое «CryptoPro Extension for CAdES Browser Plug-in»
+- страница по https (или localhost)
 
 ## Установка
 
 ```bash
-npm install cades-browser
+npm install github:gerzoid/cades-browser
 ```
 
-Шим `cadesplugin_api.js` от КриптоПро лежит в пакете (`vendor/`) и подключается автоматически
-относительно модуля, поэтому адрес страницы и `<base href>` на него не влияют. Если ваш сборщик
-переносит модуль в другое место, укажите путь явно: `new CadesClient({ shimUrl: '/lib/cadesplugin_api.js' })`.
-Файл доступен также как `cades-browser/cadesplugin_api.js`.
+Скрипт `cadesplugin_api.js` уже лежит в пакете и подключается сам. Если сборщик переносит файлы, укажите путь: `new CadesClient({ shimUrl: '/lib/cadesplugin_api.js' })`.
 
-## Быстрый старт
+## Подписать файл
 
 ```ts
 import { CadesClient, describeCertificate } from 'cades-browser';
 
 const cades = new CadesClient();
 
-const probe = await cades.probe();             // { available, version?, error? } — не бросает
-if (!probe.available) { /* показать probe.error */ }
+const probe = await cades.probe();
+if (!probe.available) throw new Error(probe.error);
 
-const certs = await cades.listCertificates();  // действующие, с закрытым ключом
-const label = describeCertificate(certs[0]);   // «Иванов И.И. · ООО Ромашка · до 05.09.2027»
+const certs = await cades.listCertificates();
+console.log(describeCertificate(certs[0])); // Иванов И.И. · ООО Ромашка · до 05.09.2027
 
-const { base64, bytes } = await cades.sign({
+const { bytes, base64 } = await cades.sign({
   thumbprint: certs[0].thumbprint,
-  data: fileInput.files[0],                    // File | Blob | ArrayBuffer | Uint8Array | { url }
+  data: file, // File, Blob, ArrayBuffer, Uint8Array или { url }
 });
 ```
 
-### Соподпись
-
-К существующему файлу подписи добавляется ещё один подписант, прежние подписи остаются:
+Сертификаты, которые лежат только на токене, ищутся по запросу, потому что опрос токенов бывает долгим:
 
 ```ts
-const result = await cades.coSign({
+const certs = await cades.listCertificates({ includeContainers: true });
+```
+
+## Добавить вторую подпись
+
+```ts
+const signed = await cades.coSign({
   thumbprint,
-  data: { url: '/api/files/42/inline' },
-  existingSignature: { url: '/api/signatures/7/download' }, // либо байты, либо base64-строка
+  data: { url: '/api/files/42' },
+  existingSignature: { url: '/api/signatures/7' },
 });
 ```
 
-### Проверка подписи
+Прежние подписи остаются в файле.
+
+## Проверить подпись
 
 ```ts
-const { valid, error } = await cades.verify({ data: file, signature: sigBytes });
+import { parseSubject } from 'cades-browser';
+
+const { valid, error, signers } = await cades.verify({ data: file, signature: sig });
+
+for (const s of signers) {
+  const who = parseSubject(s.subject ?? '');
+  console.log(who.fullName, who.organization, who.inn, s.signingTime);
+}
 ```
 
-Проверка выполняется плагином на компьютере пользователя. Ошибка проверки — это `valid: false`, а не исключение.
+Если подпись неверна, вернётся `valid: false` и причина в `error`. Подписантов в этом случае можно показать, но верить им нельзя. Время `signingTime` берётся с часов подписанта.
 
-### Диагностика рабочего места
+## Реквизиты и срок сертификата
 
 ```ts
-const report = await cades.diagnose(thumbprint);   // { ok, steps: [{ name, ok, detail }] }
-console.log(formatDiagnosticReport(report));
+import { checkExpiry, parseSubject } from 'cades-browser';
+
+const { fullName, title, inn, organizationInn, ogrn, snils } = parseSubject(cert.subject);
+
+const { state, message } = checkExpiry(cert, { warnDays: 30 });
+if (state !== 'valid') console.warn(message); // Сертификат истекает через 5 дн. (06.12.2026)
 ```
 
-Шаги: защищённый контекст → браузер → расширение и плагин → объекты CAdESCOM → версия →
-криптопровайдеры ГОСТ → личное хранилище → закрытый ключ → пробная подпись → цепочка сертификата.
-Пробная подпись может вызвать запрос PIN.
+## Если у пользователя не подписывается
 
-## API
+```ts
+import { formatDiagnosticReport } from 'cades-browser';
 
-| Метод | Назначение |
-|---|---|
-| `new CadesClient(options?)` | `shimUrl`, `loadTimeoutMs` (15000), `extraHints`, `fetch` |
-| `probe()` | доступность плагина и версия; не бросает |
-| `listCertificates({ includeExpired?, includeWithoutPrivateKey? })` | сертификаты личного хранилища |
-| `sign({ thumbprint, data, detached = true, checkCertificate = true, includeSigningTime = true, signal? })` | подпись CAdES-BES → `{ base64, bytes, thumbprint }` |
-| `coSign({ ...sign, existingSignature })` | добавить подписанта в существующий контейнер |
-| `verify({ data, signature, detached = true })` | проверка → `{ valid, error? }` |
-| `diagnose(thumbprint?)` | пошаговый отчёт |
-| `describeCertificate`, `parseDistinguishedName` | подпись для списка выбора, разбор DN |
-| `describeError`, `KNOWN_ERRORS` | расшифровка кодов КриптоПро (HRESULT) |
-| `formatDiagnosticReport` | отчёт в виде текста |
-| `bytesToBase64`, `base64ToBytes` | помощники |
+console.log(formatDiagnosticReport(await cades.diagnose()));
+```
 
-### Ошибки
+Диагностика проходит весь путь от расширения до пробной подписи и показывает, на каком шаге сломалось. Отчёт удобно приложить к обращению в поддержку. КриптоПро может спросить PIN.
 
-Методы подписи бросают `CadesError` с полями `code`, `message` (с расшифровкой кода КриптоПро),
-`hresult?`, `cause`:
+## Blazor
 
-`PLUGIN_UNAVAILABLE` · `UNTRUSTED_SITE` · `PLUGIN_ERROR` · `CERTIFICATE_NOT_FOUND` ·
-`FETCH_FAILED` · `SIGN_FAILED` · `VERIFY_FAILED` · `INVALID_ARGUMENT`.
+```csharp
+builder.Services.AddCadesBrowser();
+```
 
-Отмена в окне КриптоПро (пользователь закрыл ввод PIN) приходит как `SIGN_FAILED` с текстом плагина.
+```razor
+@inject ICadesSigner Cades
 
-## Особенности, учтённые в реализации
+@code {
+    private async Task SignAsync(int id)
+    {
+        var certs = await Cades.ListCertificatesAsync();
+        var signature = await Cades.SignFromUrlAsync(certs[0].Thumbprint, $"/api/files/{id}");
+        // signature.Bytes готов к сохранению в .sig
+    }
+}
+```
 
-- **Сайт не в доверенных узлах.** Шим по умолчанию показывает `alert`, блокирующий страницу, —
-  библиотека перехватывает его и отдаёт ошибку `UNTRUSTED_SITE`.
-- **`window.cadesplugin` — промис.** Объект плагина не возвращается из async-функций, иначе он
-  «разворачивается» в `undefined`; внутри всегда берётся напрямую с `window`.
-- **SPA и Blazor.** Скрипт шима помечается `data-permanent`, чтобы расширенная навигация не удаляла его.
-- **Хранилище всегда закрывается**, в том числе при ошибке подписи (`try/finally` в генераторе).
-- **Таймаут 15 с** вместо 4: ключ на смарт-карте отвечает медленно.
-- **Расшифровка кодов.** Например `0x8007065B` → истёк срок лицензии КриптоПро CSP.
-- **Файл целиком в памяти** (плагин принимает base64): для файлов в сотни мегабайт подпись не подходит.
+Подробнее в [README пакета](dotnet/src/Cades.Browser.Blazor/README.md).
+
+## Ошибки
+
+Методы подписи бросают `CadesError`. В `message` уже есть понятная расшифровка, например «истёк срок действия лицензии КриптоПро CSP» для кода `0x8007065B`. В `code` одно из значений:
+
+`PLUGIN_UNAVAILABLE`, `UNTRUSTED_SITE`, `PLUGIN_ERROR`, `CERTIFICATE_NOT_FOUND`, `FETCH_FAILED`, `SIGN_FAILED`, `INVALID_ARGUMENT`
+
+Если пользователь закрыл окно с PIN, придёт `SIGN_FAILED`.
+
+## Ограничения
+
+- Файл целиком загружается в память, для сотен мегабайт библиотека не подходит.
+- Поддерживается только CAdES-BES. Штампов времени и подписи XML пока нет.
+- Для поиска на токенах нужен плагин 2.0.13292 или новее.
 
 ## Разработка
 
 ```bash
 npm install
-npm test        # vitest, подделка плагина в test/fakePlugin.ts
-npm run build   # dist/
+npm test
+npm run build
+npx serve .   # страница для проверки с настоящим плагином: /examples/
 ```
 
-`examples/index.html` — страница для ручной проверки с реальным плагином (после `npm run build`).
+Тесты работают на поддельном плагине. Саму криптографию можно проверить только на компьютере с КриптоПро.
 
-Юнит-тесты работают на поддельном плагине и проверяют логику библиотеки (порядок вызовов CAdESCOM,
-закрытие хранилища, обработку ошибок); сама криптография проверяется только на рабочем месте с КриптоПро.
+После правок в `src/` запустите `scripts/sync-dotnet-assets.ps1`, он обновит JS внутри Blazor-пакета.
 
 ## Лицензия
 
-Код библиотеки — MIT. `vendor/cadesplugin_api.js` — файл ООО «КРИПТО-ПРО», распространяется на
-условиях правообладателя; при публикации сверьтесь с лицензией на сайте КриптоПро.
+MIT. Файл `cadesplugin_api.js` принадлежит ООО «КРИПТО-ПРО» и распространяется на условиях правообладателя.
