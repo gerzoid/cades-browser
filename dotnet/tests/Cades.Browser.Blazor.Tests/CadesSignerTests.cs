@@ -112,7 +112,7 @@ public sealed class CadesSignerTests
             ok = false,
             code = "SIGN_FAILED",
             message = "Ошибка (0x8007065B) — истёк срок действия лицензии",
-            hresult = unchecked((int)0x8007065B),
+            hresult = 0x8007065B, // JS отдаёт код беззнаковым: 2147944027
         });
         await using var signer = new CadesSigner(js);
 

@@ -135,7 +135,7 @@ public sealed class CadesSigner : ICadesSigner
             throw new CadesException(
                 CadesException.ParseCode(envelope.Code),
                 envelope.Message ?? "Неизвестная ошибка плагина.",
-                envelope.HResult);
+                unchecked((int?)envelope.HResult));
         }
 
         return envelope.Value!;
@@ -159,5 +159,6 @@ public sealed class CadesSigner : ICadesSigner
         }
     }
 
-    private sealed record Envelope<T>(bool Ok, T? Value, string? Code, string? Message, int? HResult);
+    // JS отдаёт HRESULT беззнаковым: 0x8007065B — это 2147944027, в int такое число не помещается.
+    private sealed record Envelope<T>(bool Ok, T? Value, string? Code, string? Message, long? HResult);
 }
