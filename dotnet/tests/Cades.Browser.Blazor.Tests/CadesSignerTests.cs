@@ -134,6 +134,125 @@ public sealed class CadesSignerTests
 
         Assert.False(result.Valid);
         Assert.Equal("не совпадает", result.Error);
+        Assert.Empty(result.Signers);
+    }
+
+    [Fact]
+    public async Task Verify_maps_signers()
+    {
+        var js = new FakeJs().Returns("verify", new
+        {
+            ok = true,
+            value = new
+            {
+                valid = true,
+                signers = new object[]
+                {
+                    new
+                    {
+                        thumbprint = "AAAA",
+                        subject = "CN=Иванов И.И., ИНН=123456789012",
+                        signingTime = "2026-12-01T10:00:00.000Z",
+                        signatureValid = true,
+                    },
+                    new { },
+                },
+            },
+        });
+        await using var signer = new CadesSigner(js);
+
+        var result = await signer.VerifyAsync([1], [2]);
+
+        Assert.True(result.Valid);
+        Assert.Equal(2, result.Signers.Count);
+        Assert.Equal("123456789012", result.Signers[0].SubjectDetails.Inn);
+        Assert.Equal(new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero), result.Signers[0].SigningTime);
+        Assert.True(result.Signers[0].SignatureValid);
+        Assert.Null(result.Signers[0].TimestampTime);
+        Assert.Null(result.Signers[1].SignatureValid);
+        Assert.Null(result.Signers[1].SubjectDetails.FullName);
+    }
+
+    [Fact]
+    public async Task ListCertificates_passes_containers_flag_and_maps_source()
+    {
+        var js = new FakeJs().Returns("listCertificates", new
+        {
+            ok = true,
+            value = new[]
+            {
+                new { thumbprint = "DDDD", subject = "CN=Токен", issuer = "CN=УЦ", validTo = "2027-09-05T10:00:00Z", hasPrivateKey = true, fromContainer = true },
+            },
+        });
+        await using var signer = new CadesSigner(js);
+
+        var list = await signer.ListCertificatesAsync(new ListCertificatesOptions(IncludeContainers: true));
+
+        Assert.True(Assert.Single(list).FromContainer);
+        var options = js.Calls.Single(c => c.Function == "listCertificates").Args[0];
+        Assert.Contains("\"includeContainers\":true", JsonSerializer.Serialize(options, Json));
+    }
+
+    [Fact]
+    public void SubjectDetails_reads_employee_certificate()
+    {
+        var s = SubjectDetails.Parse(
+            "CN=\"ООО \"\"Ромашка\"\"\", SN=Иванов, G=Иван Иванович, T=Директор, O=\"ООО \"\"Ромашка\"\"\", "
+            + "E=ivanov@example.test, ИНН=123456789012, ИНН ЮЛ=7712345678, ОГРН=1027700000001, СНИЛС=123-456-789 01");
+
+        Assert.Equal("Иванов Иван Иванович", s.FullName);
+        Assert.Equal("ООО \"Ромашка\"", s.Organization);
+        Assert.Equal("Директор", s.Title);
+        Assert.Equal("ivanov@example.test", s.Email);
+        Assert.Equal("123456789012", s.Inn);
+        Assert.Equal("7712345678", s.OrganizationInn);
+        Assert.Equal("1027700000001", s.Ogrn);
+        Assert.Equal("12345678901", s.Snils);
+        Assert.Null(s.Ogrnip);
+    }
+
+    [Theory]
+    [InlineData("INN=123456789012, INNLE=7712345678", "123456789012", "7712345678")]
+    [InlineData("OID.1.2.643.3.131.1.1=123456789012", "123456789012", null)]
+    [InlineData("CN=ООО Ромашка, O=ООО Ромашка, ИНН=007712345678", null, "7712345678")]
+    [InlineData("ИНН=#120C313233", null, null)]
+    public void SubjectDetails_reads_inn_variants(string subject, string? inn, string? organizationInn)
+    {
+        var s = SubjectDetails.Parse(subject);
+
+        Assert.Equal(inn, s.Inn);
+        Assert.Equal(organizationInn, s.OrganizationInn);
+    }
+
+    [Theory]
+    [InlineData("2027-12-01T12:00:00Z", ExpiryState.Valid, 365, null)]
+    [InlineData("2026-12-31T12:00:00Z", ExpiryState.Expiring, 30, "через 30 дн.")]
+    [InlineData("2026-12-02T11:00:00Z", ExpiryState.Expiring, 0, "менее чем через сутки")]
+    [InlineData("2026-11-30T12:00:00Z", ExpiryState.Expired, 0, "истёк")]
+    public void CheckExpiry_reports_state(string validTo, ExpiryState state, int daysLeft, string? message)
+    {
+        var cert = new CertificateInfo("AAAA", "CN=Иванов", "CN=УЦ", DateTimeOffset.Parse(validTo));
+
+        var status = cert.CheckExpiry(now: DateTimeOffset.Parse("2026-12-01T12:00:00Z"));
+
+        Assert.Equal((state, daysLeft), (status.State, status.DaysLeft));
+        if (message is null)
+        {
+            Assert.Null(status.Message);
+        }
+        else
+        {
+            Assert.Contains(message, status.Message);
+        }
+    }
+
+    [Fact]
+    public void CheckExpiry_reports_not_yet_valid()
+    {
+        var now = DateTimeOffset.Parse("2026-12-01T12:00:00Z");
+        var cert = new CertificateInfo("AAAA", "CN=Иванов", "CN=УЦ", now.AddYears(1), ValidFrom: now.AddDays(4));
+
+        Assert.Equal(ExpiryState.NotYetValid, cert.CheckExpiry(now: now).State);
     }
 
     [Fact]

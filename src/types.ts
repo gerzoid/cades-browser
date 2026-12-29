@@ -48,6 +48,47 @@ export interface CertificateInfo {
     validFrom?: string;
     serialNumber?: string;
     hasPrivateKey: boolean;
+    /** true — сертификат найден в контейнере ключа (токен, реестр), в личное хранилище он не установлен. */
+    fromContainer?: boolean;
+}
+
+/** Реквизиты владельца сертификата, см. parseSubject. Чего нет в сертификате, то undefined. */
+export interface SubjectDetails {
+    commonName?: string;
+    surname?: string;
+    /** Имя и отчество. */
+    givenName?: string;
+    /** Фамилия, имя и отчество. */
+    fullName?: string;
+    organization?: string;
+    /** Должность. */
+    title?: string;
+    email?: string;
+    /** ИНН физического лица, 12 цифр. */
+    inn?: string;
+    /** ИНН организации, 10 цифр. */
+    organizationInn?: string;
+    ogrn?: string;
+    ogrnip?: string;
+    /** СНИЛС, 11 цифр без разделителей. */
+    snils?: string;
+}
+
+export interface ExpiryOptions {
+    /** За сколько дней до окончания предупреждать. По умолчанию 30. */
+    warnDays?: number;
+    /** Момент, на который проверяется срок. По умолчанию — сейчас. */
+    now?: Date;
+}
+
+export type ExpiryState = 'valid' | 'expiring' | 'expired' | 'notYetValid';
+
+export interface ExpiryStatus {
+    state: ExpiryState;
+    /** Полных дней до окончания срока; 0, если он истёк. */
+    daysLeft: number;
+    /** Текст для пользователя; нет, если сертификат действует и скоро не истекает. */
+    message?: string;
 }
 
 export interface ListCertificatesOptions {
@@ -55,6 +96,12 @@ export interface ListCertificatesOptions {
     includeExpired?: boolean;
     /** Включать сертификаты без закрытого ключа. По умолчанию false. */
     includeWithoutPrivateKey?: boolean;
+    /**
+     * Искать ещё и в контейнерах ключей: сертификаты с токенов, не установленные в личное хранилище.
+     * Нужен плагин 2.0.13292 или новее; старый вернёт только личное хранилище. Опрос токенов
+     * занимает время, поэтому по умолчанию false.
+     */
+    includeContainers?: boolean;
 }
 
 export interface SignOptions {
@@ -98,6 +145,30 @@ export interface VerifyResult {
     valid: boolean;
     /** Причина, если valid = false. */
     error?: string;
+    /**
+     * Кто подписал, в порядке следования в контейнере. Пусто, если плагин не смог прочитать подписантов.
+     * При valid = false это лишь то, что записано в файле подписи, — доверять этому нельзя.
+     */
+    signers: SignerInfo[];
+}
+
+/** Подписант. Любого поля может не быть: плагин отдаёт только то, что есть в подписи. */
+export interface SignerInfo {
+    /** Отпечаток сертификата подписанта. */
+    thumbprint?: string;
+    /** Владелец сертификата; реквизиты разбирает parseSubject. */
+    subject?: string;
+    issuer?: string;
+    serialNumber?: string;
+    /** Срок действия сертификата подписанта, ISO 8601 (UTC). */
+    validFrom?: string;
+    validTo?: string;
+    /** Время подписания по часам подписанта, ISO 8601 (UTC). Доверенным не является. */
+    signingTime?: string;
+    /** Время из штампа TSA, ISO 8601 (UTC). Есть только у подписей CAdES-T и выше. */
+    timestampTime?: string;
+    /** Статус этой подписи по данным плагина; нет, если сборка его не отдаёт. */
+    signatureValid?: boolean;
 }
 
 export interface DiagnosticStep {

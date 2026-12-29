@@ -52,6 +52,11 @@ export function parseDistinguishedName(dn: string): DistinguishedName {
     };
 }
 
+/** «05.09.2027» */
+export function formatDate(date: Date, locale = 'ru-RU'): string {
+    return date.toLocaleDateString(locale, { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
 /** «Иванов И.И. · ООО Ромашка · до 05.09.2027» — подпись для списка выбора сертификата. */
 export function describeCertificate(
     certificate: Pick<CertificateInfo, 'subject' | 'validTo'>,
@@ -63,7 +68,7 @@ export function describeCertificate(
     const until = new Date(certificate.validTo);
     const untilText = Number.isNaN(until.getTime())
         ? ''
-        : ` · до ${until.toLocaleDateString(locale, { day: '2-digit', month: '2-digit', year: 'numeric' })}`;
+        : ` · до ${formatDate(until, locale)}`;
 
     return (cn ?? certificate.subject) + (org ? ` · ${org}` : '') + untilText;
 }

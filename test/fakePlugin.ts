@@ -8,6 +8,14 @@ export interface FakeCert {
     hasKey?: boolean;
 }
 
+/** Свойства, которых нет в объекте, у настоящего плагина не undefined, а отказ промиса. */
+export interface FakeSigner {
+    cert?: FakeCert;
+    signingTime?: string;
+    timestampTime?: string;
+    valid?: boolean;
+}
+
 /** Запускает генератор так же, как async_spawn шима: промисы ожидаются, отказы бросаются внутрь. */
 function spawn<T>(gen: () => Generator<any, T, any>): Promise<T> {
     const it = gen();
@@ -32,9 +40,14 @@ export function installFakePlugin(certs: FakeCert[], hooks: {
     signError?: string;
     verifyError?: string;
     calls?: string[];
+    /** Сертификаты в контейнерах ключей; не заданы — плагин старый и такого хранилища не знает. */
+    containers?: FakeCert[];
+    /** Подписанты контейнера; не заданы — плагин их не отдаёт. */
+    signers?: FakeSigner[];
 } = {}) {
     const calls = hooks.calls ?? [];
     const closed = { count: 0 };
+    const opened = { count: 0 };
 
     const certObject = (c: FakeCert) => ({
         Thumbprint: Promise.resolve(c.thumbprint),
@@ -49,23 +62,43 @@ export function installFakePlugin(certs: FakeCert[], hooks: {
         }),
     });
 
-    const store = {
-        Open: vi.fn(async () => { calls.push('store.Open'); }),
-        Close: vi.fn(async () => { closed.count++; calls.push('store.Close'); }),
-        get Certificates() {
-            return Promise.resolve({
-                Count: Promise.resolve(certs.length),
-                Item: (i: number) => Promise.resolve(certObject(certs[i - 1])),
-                Find: (_type: number, thumbprint: string) => {
-                    const hit = certs.filter(c => c.thumbprint === thumbprint);
-                    return Promise.resolve({
-                        Count: Promise.resolve(hit.length),
-                        Item: (i: number) => Promise.resolve(certObject(hit[i - 1])),
-                    });
-                },
-            });
-        },
+    const createStore = () => {
+        let content: FakeCert[] = [];
+
+        return {
+            Open: async (location: number) => {
+                if (location === 100 && !hooks.containers) {
+                    throw new Error('Параметр задан неверно (0x80070057)');
+                }
+                content = location === 100 ? hooks.containers! : certs;
+                opened.count++;
+                calls.push('store.Open:' + location);
+            },
+            Close: async () => { closed.count++; calls.push('store.Close'); },
+            get Certificates() {
+                return Promise.resolve({
+                    Count: Promise.resolve(content.length),
+                    Item: (i: number) => Promise.resolve(certObject(content[i - 1])),
+                    Find: (_type: number, thumbprint: string) => {
+                        const hit = content.filter(c => c.thumbprint === thumbprint);
+                        return Promise.resolve({
+                            Count: Promise.resolve(hit.length),
+                            Item: (i: number) => Promise.resolve(certObject(hit[i - 1])),
+                        });
+                    },
+                });
+            },
+        };
     };
+
+    const missing = () => Promise.reject(new Error('Не удалось найти объект или свойство (0x80092004)'));
+    const orMissing = (value: unknown) => (value === undefined ? missing() : Promise.resolve(value));
+    const signerObject = (s: FakeSigner) => ({
+        get Certificate() { return orMissing(s.cert && certObject(s.cert)); },
+        get SigningTime() { return orMissing(s.signingTime); },
+        get SignatureTimeStampTime() { return orMissing(s.timestampTime); },
+        get SignatureStatus() { return orMissing(s.valid === undefined ? undefined : { IsValid: Promise.resolve(s.valid) }); },
+    });
 
     const signedData = {
         propset_ContentEncoding: vi.fn(async () => {}),
@@ -84,10 +117,16 @@ export function installFakePlugin(certs: FakeCert[], hooks: {
             return 'U0lH\nTkFU\n';
         }),
         CoSignCades: vi.fn(async () => { calls.push('CoSignCades'); return 'Q09T\nSUc=\n'; }),
+        get Signers() {
+            return orMissing(hooks.signers && {
+                Count: Promise.resolve(hooks.signers.length),
+                Item: (i: number) => Promise.resolve(signerObject(hooks.signers![i - 1])),
+            });
+        },
     };
 
     const signer = {
-        propset_Certificate: vi.fn(async () => {}),
+        propset_Certificate: vi.fn(async (_certificate: any) => {}),
         propset_CheckCertificate: vi.fn(async (v: boolean) => { calls.push('check:' + v); }),
         AuthenticatedAttributes2: Promise.resolve({ Add: vi.fn(async () => { calls.push('attr.Add'); }) }),
     };
@@ -107,7 +146,6 @@ export function installFakePlugin(certs: FakeCert[], hooks: {
     };
 
     const objects: Record<string, unknown> = {
-        'CAdESCOM.Store': store,
         'CAdESCOM.CPSigner': signer,
         'CAdESCOM.CPAttribute': attribute,
         'CAdESCOM.CadesSignedData': signedData,
@@ -116,7 +154,7 @@ export function installFakePlugin(certs: FakeCert[], hooks: {
 
     const plugin: any = Object.assign(Promise.resolve(), {
         async_spawn: spawn,
-        CreateObjectAsync: async (id: string) => objects[id],
+        CreateObjectAsync: async (id: string) => (id === 'CAdESCOM.Store' ? createStore() : objects[id]),
         CAPICOM_CURRENT_USER_STORE: 2,
         CAPICOM_MY_STORE: 'My',
         CAPICOM_STORE_OPEN_MAXIMUM_ALLOWED: 2,
@@ -124,9 +162,10 @@ export function installFakePlugin(certs: FakeCert[], hooks: {
         CADESCOM_AUTHENTICATED_ATTRIBUTE_SIGNING_TIME: 0,
         CADESCOM_BASE64_TO_BINARY: 1,
         CADESCOM_CADES_BES: 1,
+        CADESCOM_CONTAINER_STORE: 100,
     });
 
     (globalThis as any).cadesplugin = plugin;
 
-    return { plugin, store, signedData, signer, calls, closed };
+    return { plugin, signedData, signer, calls, closed, opened };
 }

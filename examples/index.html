@@ -16,16 +16,19 @@
   (например, <code>npx serve .</code>), страница — по https или на localhost.</p>
 
 <div><select id="certs" style="min-width: 100%"></select></div>
-<div><input type="file" id="file"></div>
+<div><label><input type="checkbox" id="containers"> искать на токенах (в контейнерах ключей)</label></div>
+<div><label>Файл: <input type="file" id="file"></label></div>
+<div><label>Подпись для проверки (.sig): <input type="file" id="sig"></label></div>
 <div>
   <button id="refresh">Обновить сертификаты</button>
   <button id="sign">Подписать файл</button>
+  <button id="verify">Проверить подпись</button>
   <button id="diag">Диагностика</button>
 </div>
 <pre id="out">Ищу плагин…</pre>
 
 <script type="module">
-  import { CadesClient, describeCertificate, formatDiagnosticReport } from '../dist/index.js';
+  import { CadesClient, checkExpiry, describeCertificate, formatDiagnosticReport, parseSubject } from '../dist/index.js';
 
   const client = new CadesClient();
   const $ = (id) => document.getElementById(id);
@@ -35,9 +38,12 @@
     const probe = await client.probe();
     if (!probe.available) { out('Плагин недоступен:\n' + probe.error); return; }
 
-    const list = await client.listCertificates();
-    $('certs').replaceChildren(...list.map(c => new Option(describeCertificate(c), c.thumbprint)));
-    out(`Плагин ${probe.version ?? ''}. Сертификатов: ${list.length}`);
+    const list = await client.listCertificates({ includeContainers: $('containers').checked });
+    $('certs').replaceChildren(...list.map(c =>
+      new Option(describeCertificate(c) + (c.fromContainer ? ' · токен' : ''), c.thumbprint)));
+
+    const details = list.map(c => JSON.stringify({ ...parseSubject(c.subject), expiry: checkExpiry(c) }, null, 2));
+    out([`Плагин ${probe.version ?? ''}. Сертификатов: ${list.length}`, ...details].join('\n\n'));
   }
 
   $('refresh').onclick = refresh;
@@ -52,6 +58,19 @@
       out(`${e.code ?? 'ERROR'}: ${e.message}`);
     }
   };
+
+  $('verify').onclick = async () => {
+    const file = $('file').files[0], sig = $('sig').files[0];
+    if (!file || !sig) { out('Выберите файл и подпись к нему'); return; }
+    try {
+      const { signers, ...result } = await client.verify({ data: file, signature: sig });
+      out(JSON.stringify({ ...result, signers: signers.map(s => ({ ...s, details: parseSubject(s.subject ?? '') })) }, null, 2));
+    } catch (e) {
+      out(`${e.code ?? 'ERROR'}: ${e.message}`);
+    }
+  };
+
+  $('containers').onchange = refresh;
 
   $('diag').onclick = async () => {
     out('Проверяю… КриптоПро может запросить PIN.');

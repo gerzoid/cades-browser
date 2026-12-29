@@ -35,7 +35,7 @@ public interface ICadesSigner : IAsyncDisposable
 
     /// <summary>
     /// Проверка отсоединённой подписи плагином на компьютере пользователя.
-    /// Неверная подпись — это <c>Valid = false</c>, а не исключение.
+    /// Неверная подпись — это <c>Valid = false</c>, а не исключение. Кто подписал — в <see cref="VerifyResult.Signers"/>.
     /// </summary>
     ValueTask<VerifyResult> VerifyAsync(byte[] data, byte[] signature, CancellationToken cancellationToken = default);
 

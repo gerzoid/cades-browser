@@ -1,4 +1,5 @@
 import { base64ToBytes, bytesToBase64, stripWhitespace } from './base64.js';
+import { checkExpiry } from './certificate.js';
 import { CadesError, extractHresult } from './errors.js';
 import { PluginLoader } from './loader.js';
 import type {
@@ -11,6 +12,7 @@ import type {
     DiagnosticStep,
     ListCertificatesOptions,
     ProbeResult,
+    SignerInfo,
     SignOptions,
     SignResult,
     VerifyOptions,
@@ -55,60 +57,27 @@ export class CadesClient {
     async listCertificates(options: ListCertificatesOptions = {}): Promise<CertificateInfo[]> {
         await this.loader.ready();
         const plugin = this.loader.plugin();
-        const { includeExpired = false, includeWithoutPrivateKey = false } = options;
 
         try {
             return await plugin.async_spawn(function* (): Gen<CertificateInfo[]> {
                 const store = yield* openStore(plugin);
+                let stored: CertificateInfo[];
 
                 try {
-                    const certificates = yield store.Certificates;
-                    const count: number = yield certificates.Count;
-                    const result: CertificateInfo[] = [];
-                    const now = new Date();
-
-                    for (let i = 1; i <= count; i++) {
-                        const cert = yield certificates.Item(i);
-
-                        const hasPrivateKey = Boolean(yield cert.HasPrivateKey());
-                        if (!hasPrivateKey && !includeWithoutPrivateKey) {
-                            continue;
-                        }
-
-                        const validTo = new Date(yield cert.ValidToDate);
-                        if (validTo < now && !includeExpired) {
-                            continue;
-                        }
-
-                        const info: CertificateInfo = {
-                            thumbprint: yield cert.Thumbprint,
-                            subject: yield cert.SubjectName,
-                            issuer: yield cert.IssuerName,
-                            validTo: validTo.toISOString(),
-                            hasPrivateKey,
-                        };
-
-                        // Необязательные поля: у части сборок плагина они не отдаются.
-                        try {
-                            const validFrom = new Date(yield cert.ValidFromDate);
-                            if (!Number.isNaN(validFrom.getTime())) {
-                                info.validFrom = validFrom.toISOString();
-                            }
-                        } catch { /* поле недоступно */ }
-
-                        try {
-                            const serial: unknown = yield cert.SerialNumber;
-                            if (typeof serial === 'string' && serial) {
-                                info.serialNumber = serial;
-                            }
-                        } catch { /* поле недоступно */ }
-
-                        result.push(info);
-                    }
-
-                    return result;
+                    stored = yield* readCertificates(store, options);
                 } finally {
                     yield* closeStore(store);
+                }
+
+                if (!options.includeContainers) {
+                    return stored;
+                }
+
+                try {
+                    return mergeCertificates(stored, yield* readContainerCertificates(plugin, options));
+                } catch {
+                    // Старый плагин не знает хранилища контейнеров. Причину показывает diagnose().
+                    return stored;
                 }
             });
         } catch (e) {
@@ -138,7 +107,8 @@ export class CadesClient {
 
     /**
      * Проверка подписи средствами плагина (цепочка доверия строится на компьютере пользователя).
-     * Ошибку проверки возвращает как valid = false, а не бросает.
+     * Ошибку проверки возвращает как valid = false, а не бросает. Подписанты читаются и тогда,
+     * когда проверка не прошла: например, по просроченному сертификату видно, кто подписал.
      */
     async verify(options: VerifyOptions): Promise<VerifyResult> {
         await this.loader.ready();
@@ -148,8 +118,10 @@ export class CadesClient {
         const content = await this.toBase64(options.data, options.signal, 'Не удалось получить файл для проверки');
         const signature = await this.toBase64(options.signature, options.signal, 'Не удалось получить подпись');
 
+        const describe = (e: unknown) => this.loader.describe(e);
+
         try {
-            await plugin.async_spawn(function* (): Gen<void> {
+            return await plugin.async_spawn(function* (): Gen<VerifyResult> {
                 const signedData = yield plugin.CreateObjectAsync('CAdESCOM.CadesSignedData');
 
                 if (detached) {
@@ -157,12 +129,19 @@ export class CadesClient {
                     yield signedData.propset_Content(content);
                 }
 
-                yield signedData.VerifyCades(signature, plugin.CADESCOM_CADES_BES, detached);
-            });
+                let error: string | undefined;
+                try {
+                    yield signedData.VerifyCades(signature, plugin.CADESCOM_CADES_BES, detached);
+                } catch (e) {
+                    error = describe(e);
+                }
 
-            return { valid: true };
+                const signers = yield* readSigners(signedData);
+
+                return error === undefined ? { valid: true, signers } : { valid: false, error, signers };
+            });
         } catch (e) {
-            return { valid: false, error: this.loader.describe(e) };
+            return { valid: false, error: describe(e), signers: [] };
         }
     }
 
@@ -263,11 +242,17 @@ export class CadesClient {
 
         let certificates: CertificateInfo[];
         try {
-            certificates = await this.listCertificates();
+            const stored = await this.listCertificates();
+            const containers = await this.probeContainers(plugin, stored);
+            certificates = [...stored, ...containers.found];
+
             add('Личное хранилище', certificates.length > 0,
-                certificates.length > 0
-                    ? `сертификатов с закрытым ключом: ${certificates.length}`
-                    : 'нет действующих сертификатов с закрытым ключом. Возможно, браузер запущен от другой учётной записи Windows');
+                stored.length > 0
+                    ? `сертификатов с закрытым ключом: ${stored.length}`
+                    : containers.found.length > 0
+                        ? 'действующих сертификатов нет, но они есть в контейнерах ключей — подписывать ими можно'
+                        : 'нет действующих сертификатов с закрытым ключом. Возможно, браузер запущен от другой учётной записи Windows');
+            add('Контейнеры ключей', true, containers.detail);
         } catch (e) {
             add('Личное хранилище', false, describe(e));
             return done();
@@ -278,7 +263,8 @@ export class CadesClient {
             return done();
         }
 
-        add('Проверяемый сертификат', true, target.subject);
+        const { message: expiryWarning } = checkExpiry(target);
+        add('Проверяемый сертификат', true, target.subject + (expiryWarning ? '. ' + expiryWarning : ''));
 
         // Провайдер закрытого ключа — главный ответ на «не найден криптопровайдер».
         try {
@@ -362,75 +348,69 @@ export class CadesClient {
     ): Promise<string> {
         const describe = (e: unknown) => this.loader.describe(e);
 
-        return plugin.async_spawn(function* (): Gen<string> {
-            const store = yield* openStore(plugin);
+        return plugin.async_spawn(() => withCertificate(plugin, thumbprint, function* (certificate): Gen<string> {
+            const signer = yield plugin.CreateObjectAsync('CAdESCOM.CPSigner');
+            yield signer.propset_Certificate(certificate);
+            yield signer.propset_CheckCertificate(opts.checkCertificate);
 
-            try {
-                const certificates = yield store.Certificates;
-                const found = yield certificates.Find(plugin.CAPICOM_CERTIFICATE_FIND_SHA1_HASH, thumbprint);
-                const foundCount: number = yield found.Count;
-                if (foundCount === 0) {
-                    throw new CadesError('CERTIFICATE_NOT_FOUND',
-                        'Сертификат не найден в хранилище. Обновите список и выберите снова.');
-                }
-
-                const certificate = yield found.Item(1);
-
-                const signer = yield plugin.CreateObjectAsync('CAdESCOM.CPSigner');
-                yield signer.propset_Certificate(certificate);
-                yield signer.propset_CheckCertificate(opts.checkCertificate);
-
-                // Время подписания — обычный атрибут; проверяющая сторона увидит его в подписи.
-                if (opts.includeSigningTime) {
-                    const signingTime = yield plugin.CreateObjectAsync('CAdESCOM.CPAttribute');
-                    yield signingTime.propset_Name(plugin.CADESCOM_AUTHENTICATED_ATTRIBUTE_SIGNING_TIME);
-                    yield signingTime.propset_Value(new Date());
-                    const attributes = yield signer.AuthenticatedAttributes2;
-                    yield attributes.Add(signingTime);
-                }
-
-                const signedData = yield plugin.CreateObjectAsync('CAdESCOM.CadesSignedData');
-                yield signedData.propset_ContentEncoding(plugin.CADESCOM_BASE64_TO_BINARY);
-                yield signedData.propset_Content(content);
-
-                if (existing) {
-                    // Соподпись возможна только после загрузки существующего контейнера через VerifyCades.
-                    try {
-                        yield signedData.VerifyCades(existing, plugin.CADESCOM_CADES_BES, true);
-                    } catch (e) {
-                        throw new CadesError('SIGN_FAILED',
-                            'Существующая подпись не принята плагином: ' + describe(e), { cause: e });
-                    }
-
-                    return yield signedData.CoSignCades(signer, plugin.CADESCOM_CADES_BES, true);
-                }
-
-                return yield signedData.SignCades(signer, plugin.CADESCOM_CADES_BES, opts.detached);
-            } finally {
-                yield* closeStore(store);
+            // Время подписания — обычный атрибут; проверяющая сторона увидит его в подписи.
+            if (opts.includeSigningTime) {
+                const signingTime = yield plugin.CreateObjectAsync('CAdESCOM.CPAttribute');
+                yield signingTime.propset_Name(plugin.CADESCOM_AUTHENTICATED_ATTRIBUTE_SIGNING_TIME);
+                yield signingTime.propset_Value(new Date());
+                const attributes = yield signer.AuthenticatedAttributes2;
+                yield attributes.Add(signingTime);
             }
-        });
+
+            const signedData = yield plugin.CreateObjectAsync('CAdESCOM.CadesSignedData');
+            yield signedData.propset_ContentEncoding(plugin.CADESCOM_BASE64_TO_BINARY);
+            yield signedData.propset_Content(content);
+
+            if (existing) {
+                // Соподпись возможна только после загрузки существующего контейнера через VerifyCades.
+                try {
+                    yield signedData.VerifyCades(existing, plugin.CADESCOM_CADES_BES, true);
+                } catch (e) {
+                    throw new CadesError('SIGN_FAILED',
+                        'Существующая подпись не принята плагином: ' + describe(e), { cause: e });
+                }
+
+                return yield signedData.CoSignCades(signer, plugin.CADESCOM_CADES_BES, true);
+            }
+
+            return yield signedData.SignCades(signer, plugin.CADESCOM_CADES_BES, opts.detached);
+        }));
     }
 
     private privateKeyInfo(plugin: CadesPlugin, thumbprint: string) {
-        return plugin.async_spawn(function* (): Gen<{ provider: string; providerType: number; container: string }> {
-            const store = yield* openStore(plugin);
+        type KeyInfo = { provider: string; providerType: number; container: string };
 
-            try {
-                const certificates = yield store.Certificates;
-                const found = yield certificates.Find(plugin.CAPICOM_CERTIFICATE_FIND_SHA1_HASH, thumbprint);
-                const certificate = yield found.Item(1);
+        return plugin.async_spawn(() => withCertificate(plugin, thumbprint, function* (certificate): Gen<KeyInfo> {
+            const key = yield certificate.PrivateKey;
+            const provider: string = yield key.ProviderName;
+            const providerType: number = yield key.ProviderType;
+            const container: string = yield key.UniqueContainerName;
 
-                const key = yield certificate.PrivateKey;
-                const provider: string = yield key.ProviderName;
-                const providerType: number = yield key.ProviderType;
-                const container: string = yield key.UniqueContainerName;
+            return { provider, providerType, container };
+        }));
+    }
 
-                return { provider, providerType, container };
-            } finally {
-                yield* closeStore(store);
-            }
-        });
+    /** Действующие сертификаты из контейнеров ключей, которых нет среди stored, и итог поиска для отчёта. */
+    private async probeContainers(
+        plugin: CadesPlugin, stored: CertificateInfo[],
+    ): Promise<{ found: CertificateInfo[]; detail: string }> {
+        try {
+            const all = await plugin.async_spawn(() => readContainerCertificates(plugin, {}));
+            const found = all.filter(c => !stored.some(s => s.thumbprint === c.thumbprint));
+
+            return { found, detail: `сертификатов, не установленных в личное хранилище: ${found.length}` };
+        } catch (e) {
+            return {
+                found: [],
+                detail: 'поиск недоступен, нужен плагин 2.0.13292 или новее — на подпись сертификатами '
+                    + 'из личного хранилища не влияет. ' + this.loader.describe(e),
+            };
+        }
     }
 
     private async pluginVersion(plugin: CadesPlugin): Promise<string | null> {
@@ -486,12 +466,202 @@ function* openStore(plugin: CadesPlugin): Gen<any> {
     return store;
 }
 
+/** Хранилище контейнеров: сертификаты с токенов и из реестра, в том числе не установленные в личное хранилище. */
+function* openContainerStore(plugin: CadesPlugin): Gen<any> {
+    const store = yield plugin.CreateObjectAsync('CAdESCOM.Store');
+    // Шим старой версии, уже подключённый на странице, может не знать этой константы.
+    yield store.Open(plugin.CADESCOM_CONTAINER_STORE ?? 100);
+
+    return store;
+}
+
 function* closeStore(store: any): Gen<void> {
     try {
         yield store.Close();
     } catch {
         // хранилище уже закрыто или плагин недоступен — исходная ошибка важнее
     }
+}
+
+/** Сертификаты открытого хранилища с учётом фильтров. */
+function* readCertificates(
+    store: any, options: ListCertificatesOptions, fromContainer = false,
+): Gen<CertificateInfo[]> {
+    const { includeExpired = false, includeWithoutPrivateKey = false } = options;
+    const certificates = yield store.Certificates;
+    const count: number = yield certificates.Count;
+    const result: CertificateInfo[] = [];
+    const now = new Date();
+
+    for (let i = 1; i <= count; i++) {
+        const cert = yield certificates.Item(i);
+
+        // В контейнере закрытый ключ есть по определению.
+        const hasPrivateKey = fromContainer || Boolean(yield cert.HasPrivateKey());
+        if (!hasPrivateKey && !includeWithoutPrivateKey) {
+            continue;
+        }
+
+        const validTo = new Date(yield cert.ValidToDate);
+        if (validTo < now && !includeExpired) {
+            continue;
+        }
+
+        const info: CertificateInfo = {
+            thumbprint: yield cert.Thumbprint,
+            subject: yield cert.SubjectName,
+            issuer: yield cert.IssuerName,
+            validTo: validTo.toISOString(),
+            hasPrivateKey,
+        };
+
+        // Необязательные поля: у части сборок плагина они не отдаются.
+        const validFrom = toIsoDate(yield* optional(() => cert.ValidFromDate));
+        if (validFrom) {
+            info.validFrom = validFrom;
+        }
+
+        const serial = yield* optional(() => cert.SerialNumber);
+        if (typeof serial === 'string' && serial) {
+            info.serialNumber = serial;
+        }
+
+        if (fromContainer) {
+            info.fromContainer = true;
+        }
+
+        result.push(info);
+    }
+
+    return result;
+}
+
+function* readContainerCertificates(plugin: CadesPlugin, options: ListCertificatesOptions): Gen<CertificateInfo[]> {
+    const store = yield* openContainerStore(plugin);
+
+    try {
+        return yield* readCertificates(store, options, true);
+    } finally {
+        yield* closeStore(store);
+    }
+}
+
+/** Дополняет личное хранилище контейнерами. Запись без ключа заменяется найденной в контейнере: ею можно подписать. */
+function mergeCertificates(stored: CertificateInfo[], containers: CertificateInfo[]): CertificateInfo[] {
+    const result = [...stored];
+
+    for (const cert of containers) {
+        const index = result.findIndex(c => c.thumbprint === cert.thumbprint);
+        if (index < 0) {
+            result.push(cert);
+        } else if (!result[index].hasPrivateKey) {
+            result[index] = cert;
+        }
+    }
+
+    return result;
+}
+
+function* findCertificate(plugin: CadesPlugin, store: any, thumbprint: string): Gen<any> {
+    const certificates = yield store.Certificates;
+    const found = yield certificates.Find(plugin.CAPICOM_CERTIFICATE_FIND_SHA1_HASH, thumbprint);
+    const count: number = yield found.Count;
+
+    return count > 0 ? yield found.Item(1) : null;
+}
+
+/**
+ * Находит сертификат и выполняет с ним действие, пока его хранилище открыто. Сначала личное хранилище,
+ * затем контейнеры ключей — если там его нет или он установлен без привязки к закрытому ключу.
+ */
+function* withCertificate<T>(plugin: CadesPlugin, thumbprint: string, use: (certificate: any) => Gen<T>): Gen<T> {
+    let containerError: unknown;
+    const store = yield* openStore(plugin);
+
+    try {
+        const stored = yield* findCertificate(plugin, store, thumbprint);
+        if (stored && (yield stored.HasPrivateKey())) {
+            return yield* use(stored);
+        }
+
+        let containers: any = null;
+        try {
+            containers = yield* openContainerStore(plugin);
+        } catch (e) {
+            containerError = e; // старый плагин: хранилища контейнеров нет
+        }
+
+        if (containers) {
+            try {
+                const contained = yield* findCertificate(plugin, containers, thumbprint);
+                if (contained) {
+                    return yield* use(contained);
+                }
+            } finally {
+                yield* closeStore(containers);
+            }
+        }
+
+        if (stored) {
+            return yield* use(stored); // ключа нет: пусть причину назовёт сам плагин
+        }
+    } finally {
+        yield* closeStore(store);
+    }
+
+    throw new CadesError('CERTIFICATE_NOT_FOUND',
+        'Сертификат не найден в хранилище. Обновите список и выберите снова.', { cause: containerError });
+}
+
+/** Подписанты проверенного контейнера. На итог проверки не влияет, поэтому ошибок не бросает. */
+function* readSigners(signedData: any): Gen<SignerInfo[]> {
+    const signers = yield* optional(() => signedData.Signers);
+    const count = Number((yield* optional(() => signers.Count)) ?? 0);
+    const result: SignerInfo[] = [];
+
+    for (let i = 1; i <= count; i++) {
+        // Нечитаемый подписант остаётся в списке пустым: иначе число подписей было бы неверным.
+        const signer = yield* optional(() => signers.Item(i));
+        const cert = yield* optional(() => signer.Certificate);
+        const status = yield* optional(() => signer.SignatureStatus);
+        const signatureValid = yield* optional(() => status.IsValid);
+
+        const info: SignerInfo = {
+            thumbprint: yield* optional(() => cert.Thumbprint),
+            subject: yield* optional(() => cert.SubjectName),
+            issuer: yield* optional(() => cert.IssuerName),
+            serialNumber: yield* optional(() => cert.SerialNumber),
+            validFrom: toIsoDate(yield* optional(() => cert.ValidFromDate)),
+            validTo: toIsoDate(yield* optional(() => cert.ValidToDate)),
+            // Если в подписи нет времени, плагин не возвращает пустое значение, а бросает 0x80092004.
+            signingTime: toIsoDate(yield* optional(() => signer.SigningTime)),
+            timestampTime: toIsoDate(yield* optional(() => signer.SignatureTimeStampTime)),
+            signatureValid: typeof signatureValid === 'boolean' ? signatureValid : undefined,
+        };
+        result.push(info);
+    }
+
+    return result;
+}
+
+/** Значение свойства, которого может не быть у этой сборки плагина или в этой подписи. */
+function* optional(read: () => any): Gen<any> {
+    try {
+        return (yield read()) ?? undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/** Дата плагина → ISO 8601. Пустые и нулевые даты означают «значения нет». */
+function toIsoDate(value: unknown): string | undefined {
+    if (value === undefined || value === null || value === '') {
+        return undefined;
+    }
+
+    const time = new Date(value as string | Date).getTime();
+
+    return time > 0 ? new Date(time).toISOString() : undefined;
 }
 
 /**

@@ -51,6 +51,76 @@ describe('listCertificates', () => {
     });
 });
 
+describe('контейнеры ключей', () => {
+    const TOKEN = { thumbprint: 'DDDD', subject: 'CN=Токен', validTo: FUTURE };
+
+    it('без includeContainers токены не опрашиваются', async () => {
+        const fake = installFakePlugin(CERTS, { containers: [TOKEN] });
+        const list = await new CadesClient().listCertificates();
+
+        expect(list.map(c => c.thumbprint)).toEqual(['AAAA']);
+        expect(fake.calls).not.toContain('store.Open:100');
+    });
+
+    it('добавляет сертификаты с токена без повторов и закрывает оба хранилища', async () => {
+        const fake = installFakePlugin(CERTS, { containers: [CERTS[0], TOKEN, { ...TOKEN, thumbprint: 'EEEE', validTo: PAST }] });
+        const list = await new CadesClient().listCertificates({ includeContainers: true });
+
+        expect(list.map(c => [c.thumbprint, c.fromContainer])).toEqual([['AAAA', undefined], ['DDDD', true]]);
+        expect(fake.opened.count).toBe(2);
+        expect(fake.closed.count).toBe(2);
+    });
+
+    it('запись без ключа заменяется найденной в контейнере', async () => {
+        installFakePlugin(CERTS, { containers: [CERTS[2]] });
+        const list = await new CadesClient().listCertificates({ includeContainers: true, includeWithoutPrivateKey: true });
+
+        expect(list.filter(c => c.thumbprint === 'CCCC')).toEqual([expect.objectContaining({ hasPrivateKey: true, fromContainer: true })]);
+    });
+
+    it('старый плагин: возвращается личное хранилище', async () => {
+        installFakePlugin(CERTS);
+        const list = await new CadesClient().listCertificates({ includeContainers: true });
+
+        expect(list.map(c => c.thumbprint)).toEqual(['AAAA']);
+    });
+
+    it('подписывает сертификатом с токена и закрывает оба хранилища', async () => {
+        const fake = installFakePlugin(CERTS, { containers: [TOKEN] });
+        const result = await new CadesClient().sign({ thumbprint: 'DDDD', data: bytes('hello') });
+
+        expect(result.base64).toBe('U0lHTkFU');
+        expect(await fake.signer.propset_Certificate.mock.calls[0][0].Thumbprint).toBe('DDDD');
+        expect(fake.calls.indexOf('SignCades:true')).toBeLessThan(fake.calls.indexOf('store.Close'));
+        expect(fake.closed.count).toBe(2);
+    });
+
+    it('ошибка подписи с токена закрывает оба хранилища', async () => {
+        const fake = installFakePlugin(CERTS, { containers: [TOKEN], signError: 'нет носителя (0x8010002E)' });
+        const error = await new CadesClient().sign({ thumbprint: 'DDDD', data: bytes('x') }).catch(e => e);
+
+        expect(error.code).toBe('SIGN_FAILED');
+        expect(error.hresult).toBe(0x8010002e);
+        expect(fake.closed.count).toBe(2);
+    });
+
+    it('для сертификата из личного хранилища контейнеры не опрашиваются', async () => {
+        const fake = installFakePlugin(CERTS, { containers: [TOKEN] });
+        await new CadesClient().sign({ thumbprint: 'AAAA', data: bytes('x') });
+
+        expect(fake.calls).not.toContain('store.Open:100');
+    });
+
+    it('диагностика проверяет сертификат с токена, а не первый попавшийся', async () => {
+        installFakePlugin(CERTS, { containers: [TOKEN] });
+        const report = await new CadesClient().diagnose('DDDD');
+
+        expect(report.ok).toBe(true);
+        expect(report.steps.find(s => s.name === 'Проверяемый сертификат')?.detail).toContain('CN=Токен');
+        expect(report.steps.find(s => s.name === 'Контейнеры ключей')?.detail).toMatch(/: 1$/);
+    });
+});
+
 describe('sign', () => {
     it('подписывает отсоединённо и возвращает base64 без переносов', async () => {
         const fake = installFakePlugin(CERTS);
@@ -143,12 +213,47 @@ describe('coSign', () => {
 describe('verify', () => {
     it('valid / invalid', async () => {
         installFakePlugin(CERTS);
-        expect(await new CadesClient().verify({ data: bytes('a'), signature: 'c2ln' })).toEqual({ valid: true });
+        expect(await new CadesClient().verify({ data: bytes('a'), signature: 'c2ln' })).toEqual({ valid: true, signers: [] });
 
         installFakePlugin(CERTS, { verifyError: 'не совпадает (0x80091008)' });
         const bad = await new CadesClient().verify({ data: bytes('a'), signature: 'c2ln' });
         expect(bad.valid).toBe(false);
         expect(bad.error).toContain('0x80091008');
+    });
+
+    it('возвращает всех подписантов; чего нет в подписи, то undefined', async () => {
+        installFakePlugin(CERTS, {
+            signers: [
+                { cert: CERTS[0], signingTime: '2026-12-01T10:00:00Z', timestampTime: '2026-12-01T10:00:05Z', valid: true },
+                { cert: CERTS[2] },
+                {},
+            ],
+        });
+        const { valid, signers } = await new CadesClient().verify({ data: bytes('a'), signature: 'c2ln' });
+
+        expect(valid).toBe(true);
+        expect(signers).toHaveLength(3);
+        expect(signers[0]).toMatchObject({
+            thumbprint: 'AAAA',
+            subject: 'CN=Иванов И.И., O=ООО Ромашка',
+            validTo: FUTURE,
+            signingTime: '2026-12-01T10:00:00.000Z',
+            timestampTime: '2026-12-01T10:00:05.000Z',
+            signatureValid: true,
+        });
+        expect(signers[1].thumbprint).toBe('CCCC');
+        expect(signers[1].signingTime).toBeUndefined();
+        expect(signers[1].signatureValid).toBeUndefined();
+        expect(signers[2].subject).toBeUndefined();
+    });
+
+    it('показывает подписантов и при неудачной проверке', async () => {
+        installFakePlugin(CERTS, { verifyError: 'истёк (0x800B0101)', signers: [{ cert: CERTS[1], valid: false }] });
+        const { valid, error, signers } = await new CadesClient().verify({ data: bytes('a'), signature: 'c2ln' });
+
+        expect(valid).toBe(false);
+        expect(error).toContain('0x800B0101');
+        expect(signers).toEqual([expect.objectContaining({ thumbprint: 'BBBB', signatureValid: false })]);
     });
 });
 
