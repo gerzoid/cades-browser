@@ -19,10 +19,16 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "prepare": "npm run build",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": ["cades", "cryptopro", "электронная подпись", "эцп", "gost", "pkcs7", "browser"],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gerzoid/cades-browser.git"
+  },
+  "homepage": "https://github.com/gerzoid/cades-browser",
   "devDependencies": {
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
