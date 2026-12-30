@@ -96,6 +96,10 @@ console.log(formatDiagnosticReport(await cades.diagnose()));
 
 Диагностика проходит весь путь от расширения до пробной подписи и показывает, на каком шаге сломалось. Отчёт удобно приложить к обращению в поддержку. КриптоПро может спросить PIN.
 
+![Отчёт диагностики: истекла лицензия](docs/images/error-license.png)
+
+Разбор ошибок и способ проверить свой интерфейс без КриптоПро: [Почему не подписывает](docs/troubleshooting.md).
+
 ## Blazor
 
 ```csharp
@@ -115,7 +119,17 @@ builder.Services.AddCadesBrowser();
 }
 ```
 
-Подробнее в [README пакета](dotnet/src/Cades.Browser.Blazor/README.md).
+Готовое приложение лежит в [examples/blazor](examples/blazor/App.razor): выбор сертификата, подпись, скачивание .sig, проверка и диагностика.
+
+```bash
+dotnet run --project examples/blazor
+```
+
+Откройте http://localhost:5280. Если КриптоПро под рукой нет, добавьте к адресу `?scenario=ok`, и вместо плагина включится имитация.
+
+![Пример на Blazor](docs/images/blazor-sign.png)
+
+Методы и типы описаны в [README пакета](dotnet/src/Cades.Browser.Blazor/README.md).
 
 ## Ошибки
 

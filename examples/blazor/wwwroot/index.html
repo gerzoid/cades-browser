@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Cades.Browser.Blazor: пример</title>
+<base href="/">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">Загрузка…</div>
+
+<script>
+  // Имитация плагина для проверки ошибок: http://localhost:5280/?scenario=license
+  // Без параметра работает настоящий плагин. В своём проекте этот скрипт не нужен.
+  const scenario = new URLSearchParams(location.search).get('scenario');
+  if (scenario) {
+    document.write('<script src="fake-cadesplugin.js?scenario=' + encodeURIComponent(scenario) + '"><\/script>');
+  }
+</script>
+<script src="_framework/blazor.webassembly.js"></script>
+</body>
+</html>

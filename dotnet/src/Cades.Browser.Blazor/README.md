@@ -33,6 +33,8 @@ builder.Services.AddCadesBrowser();
 
 `SignFromUrlAsync` удобен для больших файлов: браузер скачивает файл сам, через .NET он не проходит.
 
+Готовое приложение: [examples/blazor](https://github.com/gerzoid/cades-browser/tree/main/examples/blazor). Если не подписывает, загляните в [разбор ошибок](https://github.com/gerzoid/cades-browser/blob/main/docs/troubleshooting.md).
+
 ## Проверка
 
 ```csharp

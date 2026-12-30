@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cades-browser: ошибки плагина</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 16px; color: #1f2328; }
+  h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
+  select { font: inherit; padding: .4rem .6rem; width: 100%; }
+  .note { color: #59636e; margin: 0 0 1rem; }
+  .result { padding: .75rem 1rem; border-radius: 6px; border: 1px solid; overflow-wrap: anywhere; }
+  .bad { background: #ffebe9; border-color: #ffc1bc; }
+  .good { background: #dafbe1; border-color: #aceebb; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
+  table { border-collapse: collapse; width: 100%; }
+  td { border-top: 1px solid #d1d9e0; padding: .4rem .5rem; vertical-align: top; overflow-wrap: anywhere; }
+  td:first-child { width: 1.5rem; font-weight: 700; }
+  td:nth-child(2) { width: 13rem; }
+  .ok td:first-child { color: #1a7f37; }
+  .fail td:first-child, .fail td:nth-child(2) { color: #cf222e; font-weight: 700; }
+</style>
+</head>
+<body>
+<h1>Почему не подписывает</h1>
+<p class="note">Плагин на этой странице ненастоящий: он изображает выбранную ошибку. КриптоПро не нужен.</p>
+
+<select id="scenario">
+  <option value="ok">Всё работает</option>
+  <option value="noplugin">Нет расширения или плагина</option>
+  <option value="untrusted">Сайта нет в доверенных узлах</option>
+  <option value="noobject">Расширение и плагин разных версий</option>
+  <option value="nocsp">Не установлен КриптоПро CSP</option>
+  <option value="nocerts">Нет сертификатов</option>
+  <option value="license">Истекла лицензия КриптоПро CSP</option>
+  <option value="token">Не вставлен токен</option>
+  <option value="chain">Нет корневого сертификата УЦ</option>
+  <option value="cancel">Пользователь закрыл окно с PIN</option>
+</select>
+
+<h2>Что получит код</h2>
+<div id="result" class="result">Подписываю…</div>
+
+<h2>Отчёт диагностики</h2>
+<table id="steps"></table>
+
+<script type="module">
+  import { CadesClient } from '../dist/index.js';
+
+  const $ = (id) => document.getElementById(id);
+  const scenario = new URLSearchParams(location.search).get('scenario') ?? 'ok';
+
+  $('scenario').value = scenario;
+  $('scenario').onchange = (e) => { location.search = '?scenario=' + e.target.value; };
+
+  // Настоящий код отличается только адресом скрипта: без shimUrl подключится плагин КриптоПро.
+  const cades = new CadesClient({
+    shimUrl: new URL('./blazor/wwwroot/fake-cadesplugin.js?scenario=' + encodeURIComponent(scenario), location.href).href,
+  });
+
+  try {
+    const [cert] = await cades.listCertificates();
+    if (!cert) throw Object.assign(new Error('Сертификатов нет, подписывать нечем'), { code: 'пустой список' });
+
+    await cades.sign({ thumbprint: cert.thumbprint, data: new Blob(['Привет']) });
+    show(true, 'Подпись создана');
+  } catch (e) {
+    show(false, e.message, e.code);
+  }
+
+  const report = await cades.diagnose();
+  $('steps').replaceChildren(...report.steps.map((step) => {
+    const row = document.createElement('tr');
+    row.className = step.ok ? 'ok' : 'fail';
+    for (const text of [step.ok ? '✓' : '✗', step.name, step.detail]) row.insertCell().textContent = text;
+    return row;
+  }));
+  document.body.dataset.ready = 'true';
+
+  function show(ok, text, code) {
+    $('result').className = 'result ' + (ok ? 'good' : 'bad');
+    $('result').replaceChildren(text);
+    if (code) {
+      const el = document.createElement('code');
+      el.textContent = code;
+      $('result').prepend(el, document.createElement('br'));
+    }
+  }
+</script>
+</body>
+</html>

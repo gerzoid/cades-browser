@@ -1,0 +1,160 @@
+@using Cades.Browser.Blazor
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@inject ICadesSigner Cades
+
+<h1>Подпись файла</h1>
+
+@if (_error is not null)
+{
+    <div class="message bad">@_error</div>
+}
+
+<label>
+    Сертификат
+    <select @bind="_thumbprint" disabled="@(_certificates.Count == 0)">
+        @foreach (var cert in _certificates)
+        {
+            <option value="@cert.Thumbprint">@cert.Describe()</option>
+        }
+    </select>
+</label>
+
+@if (Selected is { } selected)
+{
+    var details = selected.SubjectDetails;
+    <p class="note">@details.FullName, @details.Title, ИНН @details.Inn</p>
+
+    @if (selected.CheckExpiry().Message is { } warning)
+    {
+        <div class="message warn">@warning</div>
+    }
+}
+
+<label>
+    <input type="checkbox" checked="@_includeContainers" @onchange="ToggleContainersAsync" />
+    искать сертификаты на токенах
+</label>
+
+<label>
+    Файл
+    <InputFile OnChange="LoadFileAsync" />
+</label>
+
+<div class="buttons">
+    <button @onclick="SignAsync" disabled="@(_busy || _data is null || Selected is null)">Подписать</button>
+    <button @onclick="VerifyAsync" disabled="@(_busy || _signature is null)">Проверить подпись</button>
+    <button @onclick="DiagnoseAsync" disabled="@_busy">Почему не подписывает?</button>
+</div>
+
+@if (_signature is not null)
+{
+    <div class="message good">
+        Подписано. <a download="@(_fileName).sig" href="data:application/octet-stream;base64,@_signature.Base64">Скачать @(_fileName).sig</a>
+    </div>
+}
+
+@if (_verification is not null)
+{
+    <div class="message @(_verification.Valid ? "good" : "bad")">
+        @(_verification.Valid ? "Подпись верна" : _verification.Error)
+        @foreach (var signer in _verification.Signers)
+        {
+            <div>@signer.SubjectDetails.FullName, @signer.SubjectDetails.Organization, @signer.SigningTime?.LocalDateTime.ToString("dd.MM.yyyy HH:mm")</div>
+        }
+    </div>
+}
+
+@if (_report is not null)
+{
+    <table>
+        @foreach (var step in _report.Steps)
+        {
+            <tr class="@(step.Ok ? "ok" : "fail")">
+                <td>@(step.Ok ? "✓" : "✗")</td>
+                <td>@step.Name</td>
+                <td>@step.Detail</td>
+            </tr>
+        }
+    </table>
+}
+
+@code {
+    private const long MaxFileSize = 50 * 1024 * 1024;
+
+    private IReadOnlyList<CertificateInfo> _certificates = [];
+    private string? _thumbprint;
+    private bool _includeContainers;
+    private bool _busy;
+    private byte[]? _data;
+    private string? _fileName;
+    private SignResult? _signature;
+    private VerifyResult? _verification;
+    private DiagnosticReport? _report;
+    private string? _error;
+
+    private CertificateInfo? Selected => _certificates.FirstOrDefault(c => c.Thumbprint == _thumbprint);
+
+    protected override Task OnInitializedAsync() => LoadCertificatesAsync();
+
+    private Task LoadCertificatesAsync() => RunAsync(async () =>
+    {
+        _certificates = await Cades.ListCertificatesAsync(new ListCertificatesOptions(IncludeContainers: _includeContainers));
+        _thumbprint = Selected?.Thumbprint ?? _certificates.FirstOrDefault()?.Thumbprint;
+    });
+
+    private Task ToggleContainersAsync(ChangeEventArgs e)
+    {
+        _includeContainers = e.Value is true;
+
+        return LoadCertificatesAsync();
+    }
+
+    private Task LoadFileAsync(InputFileChangeEventArgs e) => RunAsync(async () =>
+    {
+        using var buffer = new MemoryStream();
+        await e.File.OpenReadStream(MaxFileSize).CopyToAsync(buffer);
+
+        _data = buffer.ToArray();
+        _fileName = e.File.Name;
+        _signature = null;
+        _verification = null;
+    });
+
+    private Task SignAsync() => RunAsync(async () =>
+    {
+        _verification = null;
+        _report = null;
+        _signature = null;
+        _signature = await Cades.SignAsync(_thumbprint!, _data!);
+    });
+
+    private Task VerifyAsync() => RunAsync(async () =>
+        _verification = await Cades.VerifyAsync(_data!, _signature!.Bytes));
+
+    private Task DiagnoseAsync() => RunAsync(async () =>
+        _report = await Cades.DiagnoseAsync(_thumbprint));
+
+    private async Task RunAsync(Func<Task> action)
+    {
+        _busy = true;
+        _error = null;
+
+        try
+        {
+            await action();
+        }
+        catch (CadesException ex)
+        {
+            _error = ex.Message; // уже с расшифровкой кода КриптоПро
+        }
+        catch (IOException ex)
+        {
+            _error = ex.Message; // файл больше MaxFileSize
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
