@@ -60,7 +60,7 @@ export class PluginLoader {
         const timeout = new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error(
                 'Плагин не ответил за ' + Math.round((this.timeoutMs + 1000) / 1000) + ' с. '
-                + 'Проверьте, что расширение «CryptoPro Extension for CAdES Browser Plug-in» включено, '
+                + 'Проверьте, что расширение КриптоПро в браузере включено (в Chrome это «Extension for CAdES Browser Plug-in»), '
                 + 'а страница открыта по https (по http плагин работает только на localhost).')),
             this.timeoutMs + 1000);
         });
@@ -228,7 +228,7 @@ function expandLoadError(text: string): string {
     }
 
     return 'Плагин недоступен. Проверьте по порядку: '
-        + '1) расширение «CryptoPro Extension for CAdES Browser Plug-in» установлено и включено; '
+        + '1) расширение КриптоПро в браузере установлено и включено (в Chrome это «Extension for CAdES Browser Plug-in»); '
         + '2) установлен сам КриптоПро ЭЦП Browser plug-in (не только расширение); '
         + '3) страница открыта по https — по http плагин работает только на localhost; '
         + '4) сайт есть в списке доверенных узлов плагина, если список включён администратором.';
